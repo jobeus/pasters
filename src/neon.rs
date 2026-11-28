@@ -12,9 +12,11 @@ use std::env;
 
 use logfire::config::{AdvancedOptions, MetricsOptions};
 use logfire::exporters::{log_exporter, metric_exporter, span_exporter};
-use opentelemetry_sdk::logs::BatchLogProcessor;
-use opentelemetry_sdk::metrics::PeriodicReader;
-use opentelemetry_sdk::trace::BatchSpanProcessor;
+use opentelemetry::Context;
+use opentelemetry_sdk::logs::log_processor_with_async_runtime::BatchLogProcessor;
+use opentelemetry_sdk::metrics::periodic_reader_with_async_runtime::PeriodicReader;
+use opentelemetry_sdk::runtime;
+use opentelemetry_sdk::trace::span_processor_with_async_runtime::BatchSpanProcessor;
 
 const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:4318";
 
@@ -65,6 +67,11 @@ pub fn enabled() -> bool {
 }
 
 /// Add neon's span, log and metric exporters to a Logfire configuration (no-op without a token).
+///
+/// The OTLP/HTTP exporters need a Tokio reactor, and the SDK's plain batch processors run on
+/// threads of their own that have none (they panic: "there is no reactor running"). So, as
+/// the logfire crate does for its own exporters, they run on a small current-thread runtime
+/// in a background thread, with telemetry suppressed there so exporting isn't traced.
 pub fn add_exporters(
     builder: logfire::config::LogfireConfigBuilder,
 ) -> logfire::config::LogfireConfigBuilder {
@@ -73,19 +80,47 @@ pub fn add_exporters(
     }
     let endpoint =
         env::var("OTEL_EXPORTER_OTLP_ENDPOINT").unwrap_or_else(|_| DEFAULT_ENDPOINT.into());
-    let endpoint = endpoint.trim_end_matches('/');
+    let endpoint = endpoint.trim_end_matches('/').to_string();
     let headers = parse_headers(&env::var("OTEL_EXPORTER_OTLP_HEADERS").unwrap_or_default());
-    let spans = span_exporter(endpoint, Some(headers.clone())).expect("neon span exporter");
-    let logs = log_exporter(endpoint, Some(headers.clone())).expect("neon log exporter");
-    let metrics = metric_exporter(endpoint, Some(headers)).expect("neon metric exporter");
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .thread_name("neon-export")
+        .build()
+        .expect("neon export runtime");
+    let handle = rt.handle().clone();
+    std::thread::Builder::new()
+        .name("neon-export".into())
+        .spawn(move || {
+            let _quiet = Context::enter_telemetry_suppressed_scope();
+            rt.block_on(std::future::pending::<()>());
+        })
+        .expect("neon export thread");
+
+    // The processors spawn their tasks on the runtime when built; build them from a thread
+    // that has it entered (and isn't inside the app's own runtime).
+    let (spans, logs, metrics) = std::thread::scope(|s| {
+        s.spawn(|| {
+            let _quiet = Context::enter_telemetry_suppressed_scope();
+            let _rt = handle.enter();
+            let spans =
+                span_exporter(&endpoint, Some(headers.clone())).expect("neon span exporter");
+            let logs = log_exporter(&endpoint, Some(headers.clone())).expect("neon log exporter");
+            let metrics = metric_exporter(&endpoint, Some(headers)).expect("neon metric exporter");
+            (
+                BatchSpanProcessor::builder(spans, runtime::Tokio).build(),
+                BatchLogProcessor::builder(logs, runtime::Tokio).build(),
+                PeriodicReader::builder(metrics, runtime::Tokio).build(),
+            )
+        })
+        .join()
+        .expect("building neon's processors")
+    });
     builder
-        .with_additional_span_processor(BatchSpanProcessor::builder(spans).build())
-        .with_advanced_options(
-            AdvancedOptions::default().with_log_processor(BatchLogProcessor::builder(logs).build()),
-        )
+        .with_additional_span_processor(spans)
+        .with_advanced_options(AdvancedOptions::default().with_log_processor(logs))
         .with_metrics(Some(
-            MetricsOptions::default()
-                .with_additional_reader(PeriodicReader::builder(metrics).build()),
+            MetricsOptions::default().with_additional_reader(metrics),
         ))
 }
 

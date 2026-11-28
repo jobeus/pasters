@@ -8,7 +8,9 @@ axum = "0.8.9"
 dotenvy = "0.15.7"
 futures-util = "0.3.34"
 logfire = "0.13.1"
-opentelemetry_sdk = "0.32.1"
+opentelemetry = "0.32.0"
+# the async-runtime processors neon's exporters run on (src/neon.rs); logfire enables the same
+opentelemetry_sdk = { version = "0.32.1", features = ["rt-tokio", "experimental_async_runtime", "experimental_trace_batch_span_processor_with_async_runtime", "experimental_logs_batch_log_processor_with_async_runtime", "experimental_metrics_periodicreader_with_async_runtime"] }
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 rand = "0.10.3"
 serde = { version = "1.0.229", features = ["derive"] }

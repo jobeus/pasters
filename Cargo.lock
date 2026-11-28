@@ -1059,6 +1059,7 @@ dependencies = [
  "dotenvy",
  "futures-util",
  "logfire",
+ "opentelemetry",
  "opentelemetry_sdk",
  "pulldown-cmark",
  "rand 0.10.3",
