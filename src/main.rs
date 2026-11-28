@@ -274,6 +274,8 @@ async fn main() {
 fn app(state: Shared) -> Router {
     Router::new()
         .route("/", get(index).post(create))
+        // deployd's health check, panel and the 5-minute probes; not traced (see `observe`)
+        .route("/healthz", get(|| async { "ok" }))
         .route("/web", get(web_form).post(create_from_form))
         .route("/favicon.svg", get(favicon))
         .route("/favicon.ico", get(favicon))
@@ -309,6 +311,10 @@ async fn observe(State(state): State<Shared>, mut req: Request, next: Next) -> R
         .map_or(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)), |c| c.0);
     let ip = client_ip(&state.cfg, req.headers(), peer);
     req.extensions_mut().insert(ClientIp(ip));
+    // Monitoring calls this all day; a span for each would bury real requests.
+    if req.uri().path() == "/healthz" {
+        return next.run(req).await;
+    }
 
     // Scoped so no borrow of `req` (whose body isn't `Sync`) lives across the await below.
     let (user_agent, referer, body_size) = {
@@ -962,6 +968,15 @@ mod tests {
         data.resize(len - 8, b'x');
         data.extend_from_slice(b"IEND\xaeB`\x82");
         data
+    }
+
+    #[tokio::test]
+    async fn healthz_answers_ok_and_is_not_a_paste() {
+        let t = test_app(|_, _| {});
+        let (status, _, body) = t.get("/healthz").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, b"ok");
+        assert!(t.files().is_empty());
     }
 
     #[tokio::test]
