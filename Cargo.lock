@@ -967,6 +967,7 @@ dependencies = [
  "js-sys",
  "pin-project-lite",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]
@@ -1058,6 +1059,7 @@ dependencies = [
  "dotenvy",
  "futures-util",
  "logfire",
+ "opentelemetry_sdk",
  "pulldown-cmark",
  "rand 0.10.3",
  "serde",

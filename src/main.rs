@@ -1,3 +1,5 @@
+mod neon;
+
 use std::{
     collections::HashMap,
     env,
@@ -152,13 +154,17 @@ fn load_env(dir: &FsPath, mode: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Sends traces and logs to Logfire when `LOGFIRE_API_KEY` (or `LOGFIRE_TOKEN`) is set,
-/// and always prints them to the console.
+/// Sends traces and logs to Logfire when `LOGFIRE_API_KEY` (or `LOGFIRE_TOKEN`) is set, to
+/// neon when `OTEL_EXPORTER_OTLP_HEADERS` holds its token (see `neon.rs`; metrics too), and
+/// always prints them to the console.
 fn init_logfire(mode: &str) -> logfire::Logfire {
     let mut builder = logfire::configure()
         .send_to_logfire(logfire::config::SendToLogfire::IfTokenPresent)
         .with_service_name("pasters")
-        .with_service_version(env!("CARGO_PKG_VERSION"))
+        // deployd's commit (OTEL_RESOURCE_ATTRIBUTES) when there is one
+        .with_service_version(
+            neon::version_from_env().unwrap_or_else(|| env!("CARGO_PKG_VERSION").into()),
+        )
         .with_environment(mode)
         .with_console(Some(logfire::config::ConsoleOptions::default()))
         // Logfire would default to TRACE, which includes hyper's and the exporter's own
@@ -167,7 +173,9 @@ fn init_logfire(mode: &str) -> logfire::Logfire {
     if let Some(key) = env::var("LOGFIRE_API_KEY").ok().filter(|k| !k.is_empty()) {
         builder = builder.with_token(key);
     }
-    builder.finish().expect("failed to configure logfire")
+    neon::add_exporters(builder)
+        .finish()
+        .expect("failed to configure logfire")
 }
 
 #[tokio::main]
@@ -225,6 +233,7 @@ async fn main() {
             env = %mode,
             env_files = ?env_files,
             logfire = logfire_enabled,
+            neon = neon::enabled(),
             "listening on unix:{path}"
         );
         // No peer address on a unix socket: handlers see loopback, and the real client
@@ -243,6 +252,7 @@ async fn main() {
             env = %mode,
             env_files = ?env_files,
             logfire = logfire_enabled,
+            neon = neon::enabled(),
             "listening on http://{addr}"
         );
         axum::serve(
