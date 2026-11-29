@@ -347,8 +347,14 @@ async fn observe(State(state): State<Shared>, mut req: Request, next: Next) -> R
         http.response.status_code = field::Empty,
         otel.status_code = field::Empty,
     );
+    let route = req
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map_or_else(|| "(unmatched)".to_string(), |m| m.as_str().to_string());
+    let started = std::time::Instant::now();
     let resp = next.run(req).instrument(span.clone()).await;
     let status = resp.status().as_u16();
+    neon::record_request(&method, &route, status, started.elapsed().as_secs_f64());
     span.record("http.response.status_code", status);
     span.record("logfire.msg", format!("{method} {path} → {status}"));
     if status >= 500 {

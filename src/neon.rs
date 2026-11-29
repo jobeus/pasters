@@ -124,6 +124,29 @@ pub fn add_exporters(
         ))
 }
 
+/// `http.server.request.duration` (seconds), the OTel HTTP server metric, through the global
+/// meter, Logfire's provider (which neon's reader is attached to). `route` is the route template (`/{name}`), never
+/// the raw path, so paste ids and the like don't each become a series.
+pub fn record_request(method: &str, route: &str, status: u16, seconds: f64) {
+    use std::sync::LazyLock;
+    static DURATION: LazyLock<opentelemetry::metrics::Histogram<f64>> = LazyLock::new(|| {
+        // the global meter: Logfire's provider once configured, a no-op before (tests)
+        opentelemetry::global::meter("http")
+            .f64_histogram("http.server.request.duration")
+            .with_unit("s")
+            .with_description("Duration of HTTP server requests.")
+            .build()
+    });
+    DURATION.record(
+        seconds,
+        &[
+            opentelemetry::KeyValue::new("http.request.method", method.to_string()),
+            opentelemetry::KeyValue::new("http.route", route.to_string()),
+            opentelemetry::KeyValue::new("http.response.status_code", i64::from(status)),
+        ],
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
