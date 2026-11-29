@@ -1,4 +1,6 @@
+mod metrics;
 mod neon;
+mod process_metrics;
 
 use std::{
     collections::HashMap,
@@ -183,6 +185,7 @@ async fn main() {
     let mode = app_env();
     let env_files = load_env(FsPath::new("."), &mode);
     let logfire = init_logfire(&mode);
+    process_metrics::register();
     let logfire_enabled = env::var("LOGFIRE_API_KEY").is_ok_and(|k| !k.is_empty())
         || env::var("LOGFIRE_TOKEN").is_ok();
 
@@ -209,6 +212,9 @@ async fn main() {
     tokio::fs::create_dir_all(&cfg.data_dir)
         .await
         .expect("failed to create data dir");
+    if neon::enabled() {
+        metrics::start_storage(cfg.data_dir.clone());
+    }
 
     let app = app(Arc::new(AppState { cfg, limiter }));
 
@@ -533,6 +539,14 @@ impl IntoResponse for PasteError {
             PasteError::Empty => tracing::info!(reason = "empty", "paste rejected"),
             PasteError::TooLarge => tracing::info!(reason = "too_large", "paste rejected"),
         }
+        metrics::paste_rejected(match &self {
+            PasteError::RateLimited => "rate_limited",
+            PasteError::Aborted(_) => "aborted",
+            PasteError::Io(_) => "error",
+            PasteError::Binary => "unsupported",
+            PasteError::Empty => "empty",
+            PasteError::TooLarge => "too_large",
+        });
         match self {
             PasteError::Aborted(_) => text_response(StatusCode::BAD_REQUEST, "upload aborted"),
             PasteError::Binary => text_response(
@@ -554,7 +568,8 @@ impl IntoResponse for PasteError {
 
 /// Records a stored paste; `client.address` is repeated here (not just on the request span)
 /// so uploads can be queried by IP directly.
-fn log_created(id: &str, kind: Kind, bytes: usize, truncated: bool, ip: IpAddr, via: &str) {
+fn log_created(id: &str, kind: Kind, bytes: usize, truncated: bool, ip: IpAddr, via: &'static str) {
+    metrics::paste_created(kind, bytes, truncated, via);
     tracing::info!(
         paste.id = id,
         paste.kind = kind.ext(),
@@ -787,6 +802,7 @@ async fn fetch(
 
     // Images are served as themselves whatever extension was asked for.
     if !matches!(kind, Kind::Text) {
+        metrics::paste_viewed(kind, metrics::view_of(kind, false, false));
         let Ok(data) = tokio::fs::read(&path).await else {
             return text_response(StatusCode::NOT_FOUND, "not found");
         };
@@ -808,6 +824,7 @@ async fn fetch(
         ext.map(str::to_ascii_lowercase).as_deref(),
         Some("md" | "mdown" | "markdown")
     );
+    metrics::paste_viewed(kind, metrics::view_of(kind, is_md, wants_html(&headers)));
     let mut resp = match (is_md, wants_html(&headers)) {
         (true, true) => {
             let page = MD_PAGE
@@ -873,8 +890,10 @@ async fn remove(
     let Some((kind, path)) = find_paste(&state.cfg, id).await else {
         return text_response(StatusCode::NOT_FOUND, "not found");
     };
+    let bytes = tokio::fs::metadata(&path).await.map_or(0, |m| m.len());
     match tokio::fs::remove_file(path).await {
         Ok(()) => {
+            metrics::paste_deleted(kind, bytes);
             tracing::warn!(
                 paste.id = id,
                 paste.kind = kind.ext(),

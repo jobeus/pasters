@@ -61,6 +61,17 @@ SELECT start_timestamp, attributes->>'client.address' AS ip, attributes->>'paste
 FROM records WHERE message LIKE 'paste created%' ORDER BY start_timestamp DESC
 ```
 
+Metrics go to neon with the traces when `OTEL_EXPORTER_OTLP_HEADERS` holds its token
+(`src/neon.rs`): `http.server.request.duration` (method, route template, status), the OTel
+`process.*` metrics from `/proc/self` on Linux (`src/process_metrics.rs`, the same file as
+basegame's), and pasters' own (`src/metrics.rs`): `pasters.pastes.created` (`paste.kind`
+text/png/jpeg, `outcome` stored/truncated, `paste.via`), `pasters.paste.size` (bytes, by kind),
+`pasters.pastes.rejected` (`reason`, including `rate_limited`), `pasters.pastes.viewed`
+(`paste.kind`, `paste.view` raw/markdown_raw/markdown_html/image), `pasters.pastes.deleted`,
+and `pasters.storage.usage` / `pasters.storage.pastes` (by kind: the data dir added up every
+5 minutes, adjusted by each store and delete in between; only walked when neon is configured).
+Attributes are fixed small sets, never ids, IPs or contents.
+
 ## Development
 
     cargo test
